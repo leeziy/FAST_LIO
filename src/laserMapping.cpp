@@ -688,44 +688,31 @@ void publish_odometry(const ros::Publisher & pubOdomAftMapped)
     odomAftMapped.header.stamp = ros::Time().fromSec(lidar_end_time);// ros::Time().fromSec(lidar_end_time);
     set_posestamp(odomAftMapped.pose);
 
-    /* -------- twist in base_link frame -------- */
-    static bool twist_initialized = false;
-    static V3D  last_base_pos = Base_T_wrt_WORLD;
-    static M3D  last_base_rot = Base_R_wrt_WORLD;
-    static double t_last = lidar_end_time;
-    double dt = lidar_end_time - t_last;
-    if (!twist_initialized)
-    {
-        odomAftMapped.twist.twist.linear.x = 0.0;
-        odomAftMapped.twist.twist.linear.y = 0.0;
-        odomAftMapped.twist.twist.linear.z = 0.0;
-        odomAftMapped.twist.twist.angular.x = 0.0;
-        odomAftMapped.twist.twist.angular.y = 0.0;
-        odomAftMapped.twist.twist.angular.z = 0.0;
-        twist_initialized = true;
-    }
-    else if (dt > 1e-3)
-    {
-        V3D vel_world = (Base_T_wrt_WORLD - last_base_pos) / dt;
-        V3D vel_body = Base_R_wrt_WORLD.transpose() * vel_world;
-        odomAftMapped.twist.twist.linear.x = vel_body.x();
-        odomAftMapped.twist.twist.linear.y = vel_body.y();
-        odomAftMapped.twist.twist.linear.z = vel_body.z();
+    // Rotate the IMU origin's velocity from LIO world through IMU to base_link.
+    const V3D vel_imu = state_point.rot.toRotationMatrix().transpose() * state_point.vel;
+    const V3D omega_body = IMU_R_wrt_BODY * p_imu->last_angular_velocity();
+    // IMU_T_wrt_BODY points from the base_link origin to the IMU in base_link.
+    const V3D vel_body = IMU_R_wrt_BODY * vel_imu - omega_body.cross(IMU_T_wrt_BODY);
+    odomAftMapped.twist.twist.linear.x = vel_body.x();
+    odomAftMapped.twist.twist.linear.y = vel_body.y();
+    odomAftMapped.twist.twist.linear.z = vel_body.z();
 
-        M3D dR = last_base_rot.transpose() * Base_R_wrt_WORLD;
-        Eigen::AngleAxisd ax(dR);
-        Eigen::Vector3d omega_body = ax.axis() * ax.angle() / dt;
-        odomAftMapped.twist.twist.angular.x = omega_body.x();
-        odomAftMapped.twist.twist.angular.y = omega_body.y();
-        odomAftMapped.twist.twist.angular.z = omega_body.z();
-    }
+    // Keep the published angular velocity averaged over successive base poses.
+    static M3D last_base_rot = Base_R_wrt_WORLD;
+    static double t_last = lidar_end_time;
+    const double dt = lidar_end_time - t_last;
     if (dt > 1e-3)
     {
-        last_base_pos = Base_T_wrt_WORLD;
+        M3D dR = last_base_rot.transpose() * Base_R_wrt_WORLD;
+        Eigen::AngleAxisd ax(dR);
+        const V3D omega_avg = ax.axis() * ax.angle() / dt;
+        odomAftMapped.twist.twist.angular.x = omega_avg.x();
+        odomAftMapped.twist.twist.angular.y = omega_avg.y();
+        odomAftMapped.twist.twist.angular.z = omega_avg.z();
         last_base_rot = Base_R_wrt_WORLD;
         t_last = lidar_end_time;
     }
-    
+
     pubOdomAftMapped.publish(odomAftMapped);
     auto P = kf.get_P();
     for (int i = 0; i < 6; i ++)
